@@ -67,7 +67,7 @@ except ImportError:
     DND_AVAILABLE = False
 
 
-APP_VERSION = "6.2.0"
+APP_VERSION = "6.3.0"
 
 MAX_VIEW_WIDTH = 980
 MAX_VIEW_HEIGHT = 620
@@ -3093,7 +3093,7 @@ def finalize_bcp_measurements(result: BCPAnalysisResult) -> BCPAnalysisResult:
 class LERLWRApp(AppBase):
     def __init__(self) -> None:
         super().__init__()
-        self.title("SEM measure（LER/LWR + BCP 点阵 + 尺寸标注）")
+        self.title("SEM measure")
         self.minsize(1100, 600)
         self.image_path: Path | None = None
         self.original_image: np.ndarray | None = None
@@ -3247,7 +3247,7 @@ class LERLWRApp(AppBase):
         self.fft_delete_fx_var = tk.StringVar(value="")
         self.fft_delete_fy_var = tk.StringVar(value="")
         self.fft_mask_brush_radius_var = tk.IntVar(value=0)
-        self.sigma_multiplier_var = tk.DoubleVar(value=1.0)
+        self.sigma_multiplier_var = tk.DoubleVar(value=3.0)
         self.outlier_level_var = tk.StringVar(value=DEFAULT_OUTLIER_LEVEL)
         self.lcdu_summary_var = tk.StringVar(value="LCDU 样本：0 条线")
         self.rotation_var = tk.StringVar(value="0.000")
@@ -3350,6 +3350,7 @@ class LERLWRApp(AppBase):
         file_menu.add_separator()
         file_menu.add_command(label="拟合线条样式", command=self.open_fit_line_style_dialog)
         file_menu.add_command(label="导出 CSV", command=self.export_csv)
+        file_menu.add_command(label="导出处理后图片", command=self.export_processed_image)
         file_menu.add_command(label="导出标注/拟合图片", command=self.export_annotated_image)
         file_menu.add_command(label="导出拟合图片并查看 PSD", command=lambda: self.export_annotated_image(show_psd=True))
         file_menu.add_command(label="查看粗糙度 PSD", command=self.open_roughness_psd)
@@ -3508,44 +3509,6 @@ class LERLWRApp(AppBase):
         content.add(image_frame, weight=5)
         content.add(result_frame, weight=1)
 
-        zoom_controls = ttk.Frame(image_frame, padding=(4, 6))
-        zoom_controls.pack(side=tk.BOTTOM, fill=tk.X)
-        ttk.Button(zoom_controls, text="−", width=3, command=lambda: self.step_zoom(-ZOOM_STEP)).pack(side=tk.LEFT)
-        ttk.Scale(
-            zoom_controls,
-            from_=ZOOM_MIN,
-            to=ZOOM_MAX,
-            orient=tk.HORIZONTAL,
-            variable=self.zoom_slider_var,
-            command=self.zoom_from_slider,
-            length=150,
-        ).pack(side=tk.LEFT, padx=6)
-        ttk.Button(zoom_controls, text="+", width=3, command=lambda: self.step_zoom(ZOOM_STEP)).pack(side=tk.LEFT)
-        ttk.Label(zoom_controls, text="缩放").pack(side=tk.LEFT, padx=(8, 3))
-        zoom_entry = ttk.Entry(zoom_controls, textvariable=self.zoom_percent_var, width=5)
-        zoom_entry.pack(side=tk.LEFT)
-        zoom_entry.bind("<Return>", self.apply_zoom_percent_value)
-        zoom_entry.bind("<FocusOut>", self.apply_zoom_percent_value)
-        ttk.Label(zoom_controls, text="%").pack(side=tk.LEFT, padx=(2, 0))
-        ttk.Label(zoom_controls, textvariable=self.recognition_duration_var).pack(side=tk.LEFT, padx=(12, 0))
-
-        ttk.Separator(zoom_controls, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=12)
-        ttk.Label(zoom_controls, text="旋转").pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(zoom_controls, text="−1°", width=5, command=lambda: self.rotate_manually(-1.0)).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(zoom_controls, text="−0.1°", width=6, command=lambda: self.rotate_manually(-0.1)).pack(side=tk.LEFT, padx=(0, 6))
-        rotation_entry = ttk.Entry(zoom_controls, textvariable=self.rotation_var, width=8)
-        rotation_entry.pack(side=tk.LEFT, padx=(0, 3))
-        rotation_entry.bind("<Return>", lambda _event: self.apply_manual_rotation_value())
-        ttk.Label(zoom_controls, text="°").pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(zoom_controls, text="应用", command=self.apply_manual_rotation_value).pack(side=tk.LEFT, padx=(0, 6))
-        ttk.Button(zoom_controls, text="+0.1°", width=6, command=lambda: self.rotate_manually(0.1)).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(zoom_controls, text="+1°", width=5, command=lambda: self.rotate_manually(1.0)).pack(side=tk.LEFT)
-
-        ttk.Separator(zoom_controls, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=12)
-        ttk.Label(zoom_controls, text="标注管理").pack(side=tk.LEFT, padx=(0, 5))
-        ttk.Button(zoom_controls, text="删除标注", command=self.delete_active_annotation).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Button(zoom_controls, text="清空标注", command=self.clear_annotations).pack(side=tk.LEFT)
-
         image_workspace = ttk.Frame(image_frame)
         image_workspace.pack(fill=tk.BOTH, expand=True)
         left_toolbar = ttk.Frame(image_workspace)
@@ -3590,6 +3553,46 @@ class LERLWRApp(AppBase):
         self.image_horizontal_scrollbar.grid(row=1, column=0, sticky="ew")
         image_pane.columnconfigure(0, weight=1)
         image_pane.rowconfigure(0, weight=1)
+
+        # 缩放 / 旋转 / 标注管理工具栏：主 SEM 画布下方、灰度曲线面板上方，横向整条。
+        zoom_controls = ttk.Frame(image_pane, padding=(4, 6))
+        zoom_controls.grid(row=2, column=0, columnspan=2, sticky="ew")
+        ttk.Button(zoom_controls, text="−", width=3, command=lambda: self.step_zoom(-ZOOM_STEP)).pack(side=tk.LEFT)
+        ttk.Scale(
+            zoom_controls,
+            from_=ZOOM_MIN,
+            to=ZOOM_MAX,
+            orient=tk.HORIZONTAL,
+            variable=self.zoom_slider_var,
+            command=self.zoom_from_slider,
+            length=150,
+        ).pack(side=tk.LEFT, padx=6)
+        ttk.Button(zoom_controls, text="+", width=3, command=lambda: self.step_zoom(ZOOM_STEP)).pack(side=tk.LEFT)
+        ttk.Label(zoom_controls, text="缩放").pack(side=tk.LEFT, padx=(8, 3))
+        zoom_entry = ttk.Entry(zoom_controls, textvariable=self.zoom_percent_var, width=5)
+        zoom_entry.pack(side=tk.LEFT)
+        zoom_entry.bind("<Return>", self.apply_zoom_percent_value)
+        zoom_entry.bind("<FocusOut>", self.apply_zoom_percent_value)
+        ttk.Label(zoom_controls, text="%").pack(side=tk.LEFT, padx=(2, 0))
+        ttk.Label(zoom_controls, textvariable=self.recognition_duration_var).pack(side=tk.LEFT, padx=(12, 0))
+
+        ttk.Separator(zoom_controls, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=12)
+        ttk.Label(zoom_controls, text="旋转").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(zoom_controls, text="−1°", width=5, command=lambda: self.rotate_manually(-1.0)).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(zoom_controls, text="−0.1°", width=6, command=lambda: self.rotate_manually(-0.1)).pack(side=tk.LEFT, padx=(0, 6))
+        rotation_entry = ttk.Entry(zoom_controls, textvariable=self.rotation_var, width=8)
+        rotation_entry.pack(side=tk.LEFT, padx=(0, 3))
+        rotation_entry.bind("<Return>", lambda _event: self.apply_manual_rotation_value())
+        ttk.Label(zoom_controls, text="°").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(zoom_controls, text="应用", command=self.apply_manual_rotation_value).pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Button(zoom_controls, text="+0.1°", width=6, command=lambda: self.rotate_manually(0.1)).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(zoom_controls, text="+1°", width=5, command=lambda: self.rotate_manually(1.0)).pack(side=tk.LEFT)
+
+        ttk.Separator(zoom_controls, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=12)
+        ttk.Label(zoom_controls, text="标注管理").pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Button(zoom_controls, text="删除标注", command=self.delete_active_annotation).pack(side=tk.LEFT, padx=(0, 4))
+        ttk.Button(zoom_controls, text="清空标注", command=self.clear_annotations).pack(side=tk.LEFT)
+
         # 主 SEM canvas 尺寸变化时，灰度差曲线的物理对齐坐标也变 → 合并调度重绘。
         self.canvas.bind("<Configure>", lambda _event: self._schedule_gray_difference_redraw(), add="+")
         self.canvas.bind("<ButtonPress-1>", self.start_canvas_action)
@@ -3628,7 +3631,7 @@ class LERLWRApp(AppBase):
             "1. 点击导入，或从 Finder 直接拖入 TIFF。\n"
             "2. TIFF 会自动读取 SEM 像素尺寸。\n"
             "3. 展开“分析功能”后，可进入 LER/LWR 或 BCP 的设置窗口。\n"
-            "4. 测量结果会同步显示在这里；默认输出 1σ，顶部滑块可改为 kσ。\n\n"
+            "4. 测量结果会同步显示在这里；默认输出 3σ，顶部滑块可改为 kσ。\n\n"
             "通用测量：在左侧工具列选择长度、矩形、圆形或正六边形后拖动创建。\n"
             "点击已有图形可移动或调整；尺寸会按 nm/pixel 自动标注。\n"
             "未填写像素尺寸时，通用测量暂以 px 显示。\n\n"
@@ -10213,6 +10216,62 @@ class LERLWRApp(AppBase):
         if bounds is None:
             return output
         return output.crop(bounds)
+
+    def export_processed_image(self) -> None:
+        """Export the plain preprocessed grayscale image with no overlays or imputation.
+
+        Uses exactly the same full-resolution uint8 base that ``draw_image`` displays:
+        the DoG preview when BCP DoG contrast enhancement is active, otherwise the
+        regular ``processed_image`` (already rotated, normalized, smoothed and
+        background-corrected).  No measurement, calibration, edge/annotation layers or
+        PSD are involved — only the bare preprocessed pixels, so the image may be
+        exported before any measurement exists.
+        """
+        if self.original_image is None:
+            messagebox.showinfo("暂无图像", "请先打开一张 SEM 图像。")
+            return
+        if self.bcp_use_dog_var.get():
+            image = self.bcp_preview_image
+        else:
+            image = self.processed_image
+        if image is None:
+            messagebox.showerror("导出失败", "图像未准备完成。")
+            return
+        try:
+            bounds = self.image_export_roi_bounds()
+        except ValueError as exc:
+            messagebox.showerror("导出失败", str(exc))
+            return
+        target = filedialog.asksaveasfilename(
+            title="保存处理后图片",
+            defaultextension=".png",
+            initialfile=f"{self.image_path.stem if self.image_path else 'sem'}_processed.png",
+            filetypes=[("PNG 图片", "*.png")],
+        )
+        if not target:
+            return
+        # Guard against overwriting the source image (same path, symlink aliases, or a
+        # differently named hard link all point at the same inode) with processed data.
+        if self.image_path is not None:
+            target_path = Path(target)
+            try:
+                if target_path.exists() and target_path.samefile(self.image_path):
+                    messagebox.showerror(
+                        "导出失败",
+                        "导出路径与当前源图像相同；请另选保存位置。",
+                    )
+                    return
+            except OSError:
+                pass
+        output = Image.fromarray(image)
+        try:
+            if bounds is not None:
+                output = output.crop(bounds)
+            output.save(target, "PNG")
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("导出失败", str(exc))
+            return
+        self.status_var.set(f"已导出处理后图片：{target}")
 
     def export_annotated_image(self, *, show_psd: bool = False) -> None:
         if self.original_image is None:

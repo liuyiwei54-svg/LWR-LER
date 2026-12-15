@@ -1,7 +1,7 @@
 """Headless PNG checks for rectangular exports of the adjusted working view."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -128,6 +128,158 @@ class ImageExportTests(unittest.TestCase):
         output = np.asarray(self.export())
         self.assertTrue(np.all(output[:, 10] != np.repeat(self.image[30:140, 30, None], 3, axis=1), axis=1).all())
         np.testing.assert_array_equal(output[:, 11], np.repeat(self.image[30:140, 31, None], 3, axis=1))
+
+
+class ProcessedImageExportTests(unittest.TestCase):
+    """Headless PNG checks for the bare preprocessed grayscale export."""
+
+    def setUp(self):
+        self.image = stripe_image()
+        self.state = headless_app(self.image)
+        self.state.original_image = self.image
+        self.state.processed_image = self.image
+        self.state.bcp_use_dog_var = Value(False)
+        self.state.bcp_preview_image = None
+        self.state.normalize_var = Value(False)
+        self.state.gaussian_denoise_var = Value(False)
+        self.state.blur_method_var = Value(app.BLUR_METHOD_GAUSSIAN)
+        self.state.rotation_degrees = 0.0
+        self.state.image_path = None
+        self.state.detected_edge_mask = None
+        # Bind the production export callback and its helpers onto the headless host.
+        for name in ("export_processed_image", "image_export_roi_bounds", "crop_exported_image"):
+            setattr(self.state, name, MethodType(getattr(app.LERLWRApp, name), self.state))
+
+    def export_processed(self):
+        with TemporaryDirectory() as folder:
+            target = Path(folder) / "processed.png"
+            with patch.object(app.filedialog, "asksaveasfilename", return_value=str(target)):
+                self.state.export_processed_image()
+            with Image.open(target) as image:
+                return image.copy()
+
+    def test_before_measurement_exports_plain_grayscale_full_image(self):
+        # No measurement, no calibration: the export must still work on the base image.
+        self.state.pixel_size_var = Value("")
+        self.state.image_path = None
+        output = self.export_processed()
+        self.assertEqual(output.mode, "L")
+        self.assertEqual(output.size, (220, 180))
+        np.testing.assert_array_equal(np.asarray(output), self.image)
+
+    def test_default_uses_processed_image_not_dog(self):
+        state = self.state
+        state.processed_image = np.full((180, 220), 77, dtype=np.uint8)
+        state.bcp_preview_image = np.zeros((180, 220), dtype=np.uint8)
+        state.bcp_use_dog_var = Value(False)
+        np.testing.assert_array_equal(np.asarray(self.export_processed()), np.full((180, 220), 77))
+
+    def test_dog_on_uses_bcp_preview_image(self):
+        state = self.state
+        state.bcp_use_dog_var = Value(True)
+        state.bcp_preview_image = np.full((180, 220), 200, dtype=np.uint8)
+        state.processed_image = np.zeros((180, 220), dtype=np.uint8)
+        np.testing.assert_array_equal(np.asarray(self.export_processed()), np.full((180, 220), 200))
+
+    def test_existing_annotations_are_not_drawn_in_processed_export(self):
+        state = self.state
+        state.annotations = [app.MeasurementAnnotation("length", (30, 70, 100, 70), "#ff00ff")]
+        for name in ("annotation_image_points", "annotation_polygon", "length_end_caps", "annotation_color"):
+            setattr(state, name, getattr(app.LERLWRApp, name).__get__(state))
+        state.annotation_label = lambda annotation: "70 px"
+        state.draw_annotations = lambda: None
+        output = np.asarray(self.export_processed())
+        np.testing.assert_array_equal(output, self.image)
+
+    def test_selection_crops_exact_processed_pixels_after_rotation(self):
+        state = self.state
+        state.rotation_degrees = 17.0
+        state.raw_image = app.rotate_grayscale_image(self.image, 17.0)
+        state.processed_image = app.preprocess_image(state.raw_image, True, True, 5, 1.0, app.BLUR_METHOD_GAUSSIAN)
+        state.roi_canvas = (60, 50, 150, 130)
+        state.hide_roi_after_successful_analysis()
+        output = np.asarray(self.export_processed())
+        self.assertEqual(output.shape, (80, 90))
+        np.testing.assert_array_equal(output, state.processed_image[50:130, 60:150])
+
+    def test_nondefault_preprocess_and_rotation_full_image_exports_exact_pixels(self):
+        state = self.state
+        state.rotation_degrees = 23.0
+        raw = app.rotate_grayscale_image(self.image, 23.0)
+        state.processed_image = app.preprocess_image(
+            raw, True, True, 7, 1.4, app.BLUR_METHOD_GAUSSIAN, background_degree=2
+        )
+        state.raw_image = raw
+        state.roi_canvas = None
+        state.export_roi_bounds_px = None
+        output = np.asarray(self.export_processed())
+        self.assertEqual(output.shape, state.processed_image.shape)
+        np.testing.assert_array_equal(output, state.processed_image)
+
+    def test_reversed_whole_image_selection_crops_correct_pixels_under_scale(self):
+        state = self.state
+        state.display_scale = 0.5
+        state.roi_canvas = (80, 70, 10, 15)
+        output = np.asarray(self.export_processed())
+        self.assertEqual(output.shape, (110, 140))
+        np.testing.assert_array_equal(output, state.processed_image[30:140, 20:160])
+
+    def test_cancel_saves_nothing_and_keeps_state(self):
+        state = self.state
+        before = self.image.copy()
+        with patch.object(app.filedialog, "asksaveasfilename", return_value=""), \
+             patch.object(Image.Image, "save") as save:
+            state.export_processed_image()
+            save.assert_not_called()
+        # Image buffer and status untouched by the silent return.
+        self.assertTrue(np.array_equal(state.processed_image, before))
+        self.assertEqual(state.status_var.get(), "")
+
+    def test_source_path_alias_is_protected_from_overwrite(self):
+        state = self.state
+        with TemporaryDirectory() as folder:
+            folder = Path(folder)
+            source = folder / "stem.png"
+            source.write_bytes(b"placeholder")
+            state.image_path = source
+            # Same file, resolved: must refuse.
+            with patch.object(app.filedialog, "asksaveasfilename", return_value=str(source)):
+                with patch.object(app.messagebox, "showerror") as showerror:
+                    state.export_processed_image()
+                    showerror.assert_called_once()
+            # A different path still exports.
+            other = folder / "stem_processed.png"
+            with patch.object(app.filedialog, "asksaveasfilename", return_value=str(other)):
+                state.export_processed_image()
+            self.assertTrue(other.exists())
+
+    def test_hard_link_alias_is_protected_from_overwrite(self):
+        state = self.state
+        with TemporaryDirectory() as folder:
+            folder = Path(folder)
+            source = folder / "stem.png"
+            source.write_bytes(b"placeholder")
+            hard_link = folder / "alias.png"
+            hard_link.hardlink_to(source)
+            original_bytes = source.read_bytes()
+            state.image_path = source
+            # Select the differently named hard link: must refuse and leave bytes intact.
+            with patch.object(app.filedialog, "asksaveasfilename", return_value=str(hard_link)):
+                with patch.object(app.messagebox, "showerror") as showerror:
+                    state.export_processed_image()
+                    showerror.assert_called_once()
+            self.assertEqual(source.read_bytes(), original_bytes)
+            self.assertEqual(hard_link.read_bytes(), original_bytes)
+            self.assertEqual(source.stat().st_ino, hard_link.stat().st_ino)
+
+    def test_not_ready_fails_cleanly(self):
+        state = self.state
+        state.processed_image = None
+        state.bcp_preview_image = None
+        state.bcp_use_dog_var = Value(False)
+        with patch.object(app.messagebox, "showerror") as showerror:
+            state.export_processed_image()
+            showerror.assert_called_once()
 
 
 if __name__ == "__main__":
